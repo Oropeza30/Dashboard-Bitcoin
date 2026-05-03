@@ -1,0 +1,515 @@
+//@version=5
+indicator("Dashboard BTC", overlay=true, explicit_plot_zorder=true)
+
+// --- 1. CONFIGURACIÓN Y INPUTS ---
+tf_input    = input.timeframe("W", title="Timeframe del Dashboard")
+src_input   = input(close, title='Source')
+length      = input.int(55, title='Length Base HMA')
+
+h_mult1     = input.float(1.0, title="H1", group="Configuración", inline="mults")
+h_mult2     = input.float(2.0, title="H2", group="Configuración", inline="mults")
+h_mult3     = input.float(3.0, title="H3", group="Configuración", inline="mults")
+
+c_length    = 22
+c_mult      = 4.0
+
+// Inputs OROP
+orop_len    = input.int(365, "OROP Length", group="Bitcoin Oscilador Propio")
+orop_ob     = input.float(75, "OROP Overbought", group="Bitcoin Oscilador Propio")
+orop_os     = input.float(35, "OROP Oversold", group="Bitcoin Oscilador Propio")
+
+// Inputs On-Chain
+period_z    = input.int(104, "MVRV-Z Weekly Period", group="On-Chain Institucional")
+z_top_limit = input.float(4.55, "Z-Score Top", group="On-Chain Institucional")
+z_bot_limit = input.float(-0.23, "Z-Score Bottom", group="On-Chain Institucional")
+
+// Interfaz de Tabla
+show_details1 = input.bool(true, "Mostrar Detalles de Hulls W", group="Interfaz de Tabla")
+show_details2 = input.bool(true, "Mostrar Detalles de Hulls 3D", group="Interfaz de Tabla")
+show_details3 = input.bool(true, "Mostrar Detalles de Hulls 1D", group="Interfaz de Tabla")
+show_details4 = input.bool(true, "Mostrar Detalles ALMAs", group="Interfaz de Tabla")
+
+//Input para leyenda colapsable
+show_leyenda  = input.bool(false, "Mostrar Leyenda de Símbolos", group="Interfaz de Tabla")
+
+
+// --- 2. FUNCIONES ---
+format_date() => str.tostring(dayofmonth) + "/" + str.tostring(month) + "/" + str.tostring(year % 100)
+
+HMA(_src, _len) => 
+    _length = int(_len)
+    ta.wma(2 * ta.wma(_src, _length / 2) - ta.wma(_src, _length), math.round(math.sqrt(_length)))
+
+f_hma_local(_src, _length_mult) =>
+    _len = int(length * _length_mult)
+    _w1 = ta.wma(_src, _len / 2)
+    _w2 = ta.wma(_src, _len)
+    ta.wma(2 * _w1 - _w2, math.round(math.sqrt(_len)))
+
+get_hull_color(_v, _d) =>
+    _v > 0 and _d > 0 ? #00ff00 : 
+     _v > 0 and _d < 0 ? #006400 : 
+     _v < 0 and _d < 0 ? #ff0000 : 
+     _v < 0 and _d > 0 ? #8b0000 : 
+     color.gray
+
+
+// --- 3. MOTOR ON-CHAIN ---
+[mc_real, mcr_real, mc_stdev_val] = request.security("GLASSNODE:BTC_MARKETCAP", "W", [close, request.security("COINMETRICS:BTC_MARKETCAPREAL", "W", close), ta.stdev(close, period_z)])
+float mvrvz_real = (mc_real - mcr_real) / mc_stdev_val
+float nupl_real  = (mc_real - mcr_real) / mc_real
+
+
+// --- 4. OROP CÁLCULO ---
+w1_o = ta.wma(close, orop_len / 2)
+w2_o = ta.wma(close, orop_len)
+hu_o = ta.wma(2 * w1_o - w2_o, math.round(math.sqrt(orop_len)))
+hd_o = ta.wma(2 * w2_o - w1_o, math.round(math.sqrt(orop_len)))
+orop_raw = 100 - 100 / (1 + (hu_o / hd_o))
+orop_val = request.security(syminfo.tickerid, "D", orop_raw)
+
+
+// --- 5. OBTENCIÓN DE DATOS TF ---
+[c_tf, h_tf, l_tf] = request.security(syminfo.tickerid, tf_input, [close, high, low])
+
+
+// --- 6. LÓGICA PI CYCLE ---
+t1_raw = ta.sma(close, 113)
+t2_raw = ta.sma(close, 355) * 2
+b1_raw = ta.sma(close, 471) * 0.745
+b2_raw = ta.ema(close, 150)
+[t1, t2, b1, b2] = request.security(syminfo.tickerid, "D", [t1_raw, t2_raw, b1_raw, b2_raw])
+
+dist_to_top      = ((t2 - c_tf) / c_tf) * 100 
+dist_medias_top  = ((t2 - t1) / t1) * 100
+dist_medias_bot  = ((b2 - b1) / b1) * 100
+
+var string date_pi = "00/00/00"
+bool is_pi_top = t1 >= t2
+bool is_pi_bot = b1 >= b2
+if ta.change(is_pi_top) or ta.change(is_pi_bot)
+    date_pi := format_date()
+
+string t_pi = is_pi_top ? "TOP CONFIRMADO" : is_pi_bot ? "SUELO CONFIRMADO" : dist_medias_top < 2.0 ? "CRUCE INMINENTE T" : dist_medias_top < 10.0 ? "ACERCANDOSE TECHO" : dist_medias_bot < 2.0 ? "SUELO INMINENTE" : dist_medias_bot < 10.0 ? "ACERCANDOSE SUELO" : "CICLO MEDIO"
+color  c_pi = is_pi_top ? #ff0000 : is_pi_bot ? #00ff00 : dist_medias_top < 2.0 ? #ff6000 : dist_medias_top < 10.0 ? #ffd700 : dist_medias_bot < 2.0 ? #2196f3 : dist_medias_bot < 10.0 ? #1565c0 : color.gray
+
+
+// --- 7. WMA 200 Y HULLS ---
+wma200   = request.security(syminfo.tickerid, tf_input, ta.wma(close, 200))
+dist_wma = ((c_tf - wma200) / wma200) * 100
+
+color  c_wma = dist_wma < -30 ? #00ff00 : dist_wma < -10 ? #006400 : dist_wma < 0 ? #808080 : dist_wma <= 50 ? #808080 : dist_wma <= 100 ? #ff9800 : dist_wma <= 200 ? #8b0000 : #ff0000
+string t_wma = dist_wma < -30 ? "PÁNICO COMPRA (< -30%)" : dist_wma < -10 ? "COMPRA DEBIL (-30% a -10%)" : dist_wma < 0 ? "ATENCION (-10% a 0%)" : dist_wma <= 50 ? "NEUTRAL (0% a 50%)" : dist_wma <= 100 ? "ALTO (50% a 100%)" : dist_wma <= 200 ? "MUY ALTO (100% a 200%)" : "BULLRUN (> 200%)"
+
+hull1 = HMA(c_tf, int(length * h_mult1))
+hull2 = HMA(c_tf, int(length * h_mult2))
+hull3 = HMA(c_tf, int(length * h_mult3))
+
+val1 = ta.change(hull1), der_val1 = ta.change(val1)
+val2 = ta.change(hull2), der_val2 = ta.change(val2)
+val3 = ta.change(hull3), der_val3 = ta.change(val3)
+
+color c_h1 = get_hull_color(val1, der_val1)
+color c_h2 = get_hull_color(val2, der_val2)
+color c_h3 = get_hull_color(val3, der_val3)
+
+string texto_cruce      = (hull1 > hull2 and hull2 > hull3) ? "ALCISTA FUERTE" : (hull1 < hull2 and hull2 < hull3) ? "BAJISTA FUERTE" : (hull1 > hull2) ? "RECUPERACIÓN" : "DEBILIDAD"
+color  color_cruce_visual = (hull1 > hull2 and hull2 > hull3) ? #00ff00 : (hull1 < hull2 and hull2 < hull3) ? #ff0000 : (hull1 > hull2) ? #006400 : #8b0000
+
+
+// --- 8. CHANDELIER ---
+atr_ce   = request.security(syminfo.tickerid, tf_input, ta.atr(c_length)) * c_mult
+longStop = request.security(syminfo.tickerid, tf_input, ta.highest(close, c_length)) - atr_ce
+shortStop= request.security(syminfo.tickerid, tf_input, ta.lowest(close, c_length)) + atr_ce
+
+var float lStop = 0.0
+var float sStop = 0.0
+var int   dir   = 1
+
+lStop := c_tf[1] > nz(lStop[1], lStop) ? math.max(longStop, nz(lStop[1], lStop)) : longStop
+sStop := c_tf[1] < nz(sStop[1], sStop) ? math.min(shortStop, nz(sStop[1], sStop)) : shortStop
+dir   := c_tf > nz(sStop[1], sStop) ? 1 : c_tf < nz(lStop[1], lStop) ? -1 : dir
+
+var string date_chan = "00/00/00"
+if ta.change(dir) != 0
+    date_chan := format_date()
+
+bool bull_visual  = hull2 > hull3
+int  state_mom_id = bull_visual ? (val1 > val2 ? 2 : 1) : (val1 < val2 ? -2 : -1)
+string txt_mom    = bull_visual ? (val1 > val2 ? "LONG++" : "LONG+") : (val1 < val2 ? "SHORT--" : "SHORT-")
+color  c_c_mom    = bull_visual ? (val1 > val2 ? #00ff00 : #006400) : (val1 < val2 ? #ff0000 : #8b0000)
+
+var string date_hma = "00/00/00"
+if ta.change(state_mom_id) != 0
+    date_hma := format_date()
+
+
+// --- 9. CONFLUENCIA DE TENDENCIA ---
+float t_score_val = 0.0
+
+// A. WMA 200 (Peso: hasta +/- 2.0)
+dist_wma_norm = math.min(math.abs(dist_wma) / 20, 1.0)
+t_score_val  += (c_tf > wma200 ? 1.0 : -1.0) * (1.0 + dist_wma_norm)
+
+// B. Chandelier Exit (Peso: +/- 1.5)
+t_score_val  += (dir == 1 ? 1.5 : -1.5)
+
+// C. Alineacion Hulls (Peso: +/- 2.0)
+bool alineacion_alcista = hull1 > hull2 and hull2 > hull3
+bool alineacion_bajista = hull1 < hull2 and hull2 < hull3
+t_score_val += alineacion_alcista ? 2.0 : alineacion_bajista ? -2.0 : 0
+
+// D. Aceleracion derivadas (Peso: +/- 1.5)
+float aceleracion_total = (der_val1 > 0 ? 0.5 : -0.5) + (der_val2 > 0 ? 0.5 : -0.5) + (der_val3 > 0 ? 0.5 : -0.5)
+t_score_val += aceleracion_total
+
+// E. Factor ciclo SIMETRICO — frena alcistas en techo, amplifica bajistas en suelo
+bool riesgo_techo  = is_pi_top or mvrvz_real >= z_top_limit
+bool riesgo_suelo  = is_pi_bot or mvrvz_real <= z_bot_limit
+if riesgo_techo and t_score_val > 0
+    t_score_val *= 0.5
+if riesgo_suelo and t_score_val < 0
+    t_score_val *= 0.5
+
+// Umbrales ajustados al rango real del score (max teorico 7, practico 5)
+string t_score_txt = t_score_val >= 3.5  ? "EUFORIA (>= 3.5)" :
+                     t_score_val >= 2.0  ? "ALCISTA (2.0 a 3.5)" :
+                     t_score_val > 0.5   ? "SESGO + (0.5 a 2.0)" :
+                     t_score_val > -0.5  ? "NEUTRAL (-0.5 a 0.5)" :
+                     t_score_val >= -2.0 ? "SESGO - (-2.0 a -0.5)" :
+                     t_score_val >= -3.5 ? "BAJISTA (-3.5 a -2.0)" : "CAPITULACION (< -3.5)"
+
+int transp_val = int(math.max(0, math.min(80, 100 - (math.abs(t_score_val) * 15))))
+
+color t_score_col = color.gray
+if t_score_val > 0.5
+    t_score_col := color.new(#00ff00, transp_val)
+else if t_score_val < -0.5
+    t_score_col := color.new(#ff0000, transp_val)
+
+
+// --- 10. MOTOR MTF ---
+f_hull_mtf(_m) =>
+    _l = math.round(length * _m)
+    _h = ta.wma(2 * ta.wma(close, _l / 2) - ta.wma(close, _l), math.round(math.sqrt(_l)))
+    _v = ta.change(_h)
+    _d = ta.change(_v)
+    [_v, _d]
+
+[val1_3d, der_val1_3d] = request.security(syminfo.tickerid, "3D", f_hull_mtf(h_mult1), gaps = barmerge.gaps_off)
+[val2_3d, der_val2_3d] = request.security(syminfo.tickerid, "3D", f_hull_mtf(h_mult2), gaps = barmerge.gaps_off)
+[val3_3d, der_val3_3d] = request.security(syminfo.tickerid, "3D", f_hull_mtf(h_mult3), gaps = barmerge.gaps_off)
+
+c_h1_3d = get_hull_color(val1_3d, der_val1_3d)
+c_h2_3d = get_hull_color(val2_3d, der_val2_3d)
+c_h3_3d = get_hull_color(val3_3d, der_val3_3d)
+
+[val1_1d, der_val1_1d] = request.security(syminfo.tickerid, "1D", f_hull_mtf(h_mult1), gaps = barmerge.gaps_off)
+[val2_1d, der_val2_1d] = request.security(syminfo.tickerid, "1D", f_hull_mtf(h_mult2), gaps = barmerge.gaps_off)
+[val3_1d, der_val3_1d] = request.security(syminfo.tickerid, "1D", f_hull_mtf(h_mult3), gaps = barmerge.gaps_off)
+
+c_h1_1d = get_hull_color(val1_1d, der_val1_1d)
+c_h2_1d = get_hull_color(val2_1d, der_val2_1d)
+c_h3_1d = get_hull_color(val3_1d, der_val3_1d)
+
+
+// --- 11. MOTOR ALMA ---
+alma21       = ta.alma(close, 21,  0.85, 6)
+alma50       = ta.alma(close, 50,  0.85, 6)
+alma150      = ta.alma(close, 150, 0.85, 6)
+wma200_local = ta.wma(close, 200)
+
+get_alma_color(_v, _d) =>
+    _v > 0 and _d > 0 ? #00ff00 :
+     _v > 0 and _d < 0 ? #006400 :
+     _v < 0 and _d < 0 ? #ff0000 :
+     _v < 0 and _d > 0 ? #8b0000 :
+     color.gray
+
+pendiente_a50 = ta.change(alma50)
+var bool en_zona_piso = false
+if ta.crossunder(alma50, wma200_local)
+    en_zona_piso := true
+
+bool fase_giro_suelo = en_zona_piso and pendiente_a50 > 0 and pendiente_a50[1] <= 0
+if fase_giro_suelo
+    en_zona_piso := false
+
+string txt_cruce_alma = ""
+color  col_cruce_alma = color.gray
+if alma50 > alma150
+    if alma21 > alma50
+        txt_cruce_alma := "BULLISH ++"
+        col_cruce_alma := #00ff00
+    else
+        txt_cruce_alma := "BULLISH +"
+        col_cruce_alma := #006400
+else
+    if alma21 < alma50
+        txt_cruce_alma := "BEARISH --"
+        col_cruce_alma := #ff0000
+    else
+        txt_cruce_alma := "BEARISH -"
+        col_cruce_alma := #8b0000
+
+string txt_alma_precio = ""
+color  col_alma_precio = color.gray
+if close > alma150
+    if close > alma50 and close > alma21
+        txt_alma_precio := "BULLISH ++"
+        col_alma_precio := #00ff00
+    else
+        txt_alma_precio := "BULLISH +"
+        col_alma_precio := #006400
+else
+    if close < alma50 and close < alma21
+        txt_alma_precio := "BEARISH --"
+        col_alma_precio := #ff0000
+    else
+        txt_alma_precio := "BEARISH -"
+        col_alma_precio := #8b0000
+
+cascada_nivel1 = ta.crossunder(alma21, alma50)
+cascada_nivel2 = ta.crossunder(alma21, alma150)
+cascada_final  = ta.crossunder(alma50, alma150)
+
+val_a21  = ta.change(alma21),  der_a21  = ta.change(val_a21)
+val_a50  = ta.change(alma50),  der_a50  = ta.change(val_a50)
+val_a150 = ta.change(alma150), der_a150 = ta.change(val_a150)
+
+var string date_cruce_alma = "00/00/00"
+if ta.change(alma50 > alma150) or ta.change(alma21 > alma50)
+    date_cruce_alma := format_date()
+
+var string date_alma_precio = "00/00/00"
+if ta.change(close > alma150) or ta.change(close > alma50) or ta.change(close > alma21)
+    date_alma_precio := format_date()
+
+
+// --- 12. POWER LAW ---
+int   start_c_ref  = timestamp(2010, 7, 19, 0, 0)
+int   offset_c_ref = 564
+float d_c_ref      = ((time - start_c_ref) / 86400000) + offset_c_ref
+d_c_ref           := math.max(d_c_ref, 1)
+
+float p_res = math.pow(10, -13.36632341 + 5.02927337 * math.log10(d_c_ref))
+float p_ctr = math.pow(10, -16.98212206 + 5.83430649 * math.log10(d_c_ref))
+float p_rob = math.pow(10, -17.13502654 + 5.79855145 * math.log10(d_c_ref))
+float p_sup = math.pow(10, -17.43212206 + 5.83430649 * math.log10(d_c_ref))
+
+string pl_txt = close > p_ctr ? "ALERTA" : close > p_rob ? "NEUTRAL" : close > p_sup ? "COMPRA" : "PÁNICO"
+color  pl_col = close > p_ctr ? #ff5252 : close > p_rob ? #808080 : close > p_sup ? #00ff00 : #00bcd4
+
+float dist_ctr_val = ((close / p_ctr) - 1) * 100
+
+
+// --- 13. TABLA PRINCIPAL ---
+var table panel = table.new(position.top_right, 6, 18, bgcolor = #1a1a1a, border_width = 1, border_color = color.gray)
+
+if barstate.islast
+    if show_details1
+        table.cell(panel, 0, 1, "HULLS 1W",          bgcolor=color.gray, text_color=color.white)
+        table.cell(panel, 1, 1, "ACEL. (Derivada)",  bgcolor=color.gray, text_color=color.white)
+        table.cell(panel, 2, 1, "CAMBIO (Delta)",    bgcolor=color.gray, text_color=color.white)
+        table.cell(panel, 0, 2, "Hull 1 (W)", text_halign=text.align_left, text_color=color.white)
+        table.cell(panel, 1, 2, str.tostring(math.round(der_val1, 2)), bgcolor=c_h1, text_color=color.white)
+        table.cell(panel, 2, 2, str.tostring(math.round(val1, 2)), text_color=color.white)
+        table.cell(panel, 0, 3, "Hull 2 (W)", text_halign=text.align_left, text_color=color.white)
+        table.cell(panel, 1, 3, str.tostring(math.round(der_val2, 2)), bgcolor=c_h2, text_color=color.white)
+        table.cell(panel, 2, 3, str.tostring(math.round(val2, 2)), text_color=color.white)
+        table.cell(panel, 0, 4, "Hull 3 (W)", text_halign=text.align_left, text_color=color.white)
+        table.cell(panel, 1, 4, str.tostring(math.round(der_val3, 2)), bgcolor=c_h3, text_color=color.white)
+        table.cell(panel, 2, 4, str.tostring(math.round(val3, 2)), text_color=color.white)
+
+    if show_details2
+        table.cell(panel, 0, 5, "HULLS 3 DÍAS",      bgcolor=color.gray, text_color=color.white)
+        table.cell(panel, 1, 5, "ACEL. (Derivada)",  bgcolor=color.gray, text_color=color.white)
+        table.cell(panel, 2, 5, "CAMBIO (Delta)",    bgcolor=color.gray, text_color=color.white)
+        table.cell(panel, 0, 6, "Hull 1 (3D)", text_halign=text.align_left, text_color=color.white)
+        table.cell(panel, 1, 6, str.tostring(math.round(der_val1_3d, 2)), bgcolor=c_h1_3d, text_color=color.white)
+        table.cell(panel, 2, 6, str.tostring(math.round(val1_3d, 2)), text_color=color.white)
+        table.cell(panel, 0, 7, "Hull 2 (3D)", text_halign=text.align_left, text_color=color.white)
+        table.cell(panel, 1, 7, str.tostring(math.round(der_val2_3d, 2)), bgcolor=c_h2_3d, text_color=color.white)
+        table.cell(panel, 2, 7, str.tostring(math.round(val2_3d, 2)), text_color=color.white)
+        table.cell(panel, 0, 8, "Hull 3 (3D)", text_halign=text.align_left, text_color=color.white)
+        table.cell(panel, 1, 8, str.tostring(math.round(der_val3_3d, 2)), bgcolor=c_h3_3d, text_color=color.white)
+        table.cell(panel, 2, 8, str.tostring(math.round(val3_3d, 2)), text_color=color.white)
+
+    if show_details3
+        table.cell(panel, 0, 9,  "HULLS 1 DÍA",      bgcolor=color.gray, text_color=color.white)
+        table.cell(panel, 1, 9,  "ACEL. (Derivada)",  bgcolor=color.gray, text_color=color.white)
+        table.cell(panel, 2, 9,  "CAMBIO (Delta)",    bgcolor=color.gray, text_color=color.white)
+        table.cell(panel, 0, 10, "Hull 1 (1D)", text_halign=text.align_left, text_color=color.white)
+        table.cell(panel, 1, 10, str.tostring(math.round(der_val1_1d, 2)), bgcolor=c_h1_1d, text_color=color.white)
+        table.cell(panel, 2, 10, str.tostring(math.round(val1_1d, 2)), text_color=color.white)
+        table.cell(panel, 0, 11, "Hull 2 (1D)", text_halign=text.align_left, text_color=color.white)
+        table.cell(panel, 1, 11, str.tostring(math.round(der_val2_1d, 2)), bgcolor=c_h2_1d, text_color=color.white)
+        table.cell(panel, 2, 11, str.tostring(math.round(val2_1d, 2)), text_color=color.white)
+        table.cell(panel, 0, 12, "Hull 3 (1D)", text_halign=text.align_left, text_color=color.white)
+        table.cell(panel, 1, 12, str.tostring(math.round(der_val3_1d, 2)), bgcolor=c_h3_1d, text_color=color.white)
+        table.cell(panel, 2, 12, str.tostring(math.round(val3_1d, 2)), text_color=color.white)
+
+    if show_details4
+        table.cell(panel, 0, 13, "ALMAS DETALLE",     bgcolor=color.gray, text_color=color.white)
+        table.cell(panel, 1, 13, "ACEL. (Derivada)",  bgcolor=color.gray, text_color=color.white)
+        table.cell(panel, 2, 13, "CAMBIO (Delta)",    bgcolor=color.gray, text_color=color.white)
+        table.cell(panel, 0, 14, "ALMA 21 (F)", text_halign=text.align_left, text_color=color.white)
+        table.cell(panel, 1, 14, str.tostring(math.round(der_a21, 2)), bgcolor=get_alma_color(val_a21, der_a21), text_color=color.white)
+        table.cell(panel, 2, 14, str.tostring(math.round(val_a21, 2)), text_color=color.white)
+        table.cell(panel, 0, 15, "ALMA 50 (M)", text_halign=text.align_left, text_color=color.white)
+        table.cell(panel, 1, 15, str.tostring(math.round(der_a50, 2)), bgcolor=get_alma_color(val_a50, der_a50), text_color=color.white)
+        table.cell(panel, 2, 15, str.tostring(math.round(val_a50, 2)), text_color=color.white)
+        table.cell(panel, 0, 16, "ALMA 150 (S)", text_halign=text.align_left, text_color=color.white)
+        table.cell(panel, 1, 16, str.tostring(math.round(der_a150, 2)), bgcolor=get_alma_color(val_a150, der_a150), text_color=color.white)
+        table.cell(panel, 2, 16, str.tostring(math.round(val_a150, 2)), text_color=color.white)
+
+if barstate.islast
+    table.cell(panel, 3, 0, "INDICADOR (" + tf_input + ")", bgcolor=color.black, text_color=color.white)
+    table.cell(panel, 4, 0, "-------ESTADO-------",         bgcolor=color.black, text_color=color.white)
+    table.cell(panel, 5, 0, "-----FECHA / VALOR-----",      bgcolor=color.black, text_color=color.white)
+
+    // Sección Techo-Piso
+    table.cell(panel, 3, 1, "DE TECHO-PISO", bgcolor=color.aqua, text_color=color.white)
+    table.cell(panel, 3, 2, "MVRV-Z (Glassnode)", text_halign=text.align_left, text_color=color.white)
+    string mvrvz_estado = mvrvz_real >= 6.0 ? "TECHO EXTREMO (> 6.0)" : mvrvz_real >= 4.0 ? "EUFORIA (4.0 a 6.0)" : mvrvz_real >= 2.5 ? "CALIENTE (2.5 a 4.0)" : mvrvz_real >= 1.0 ? "EXPANSION (1.0 a 2.5)" : mvrvz_real >= 0.0 ? "RECUPERACION (0 a 1.0)" : mvrvz_real >= -0.5 ? "INFRAVALORADO (-0.5 a 0)" : "CAPITULACION (< -0.5)"
+    color mvrvz_color = mvrvz_real >= 6.0 ? #ff0000 : mvrvz_real >= 4.0 ? #ff3d00 : mvrvz_real >= 2.5 ? #ff6000 : mvrvz_real >= 1.0 ? #ffd700 : mvrvz_real >= 0.0 ? color.gray : mvrvz_real >= -0.5 ? #2196f3 : #00ff00
+    float  mvrvz_delta  = ta.change(mvrvz_real)
+    string mvrvz_flecha = mvrvz_delta > 0 ? " ↑" : mvrvz_delta < 0 ? " ↓" : " ="
+    table.cell(panel, 4, 2, mvrvz_estado, bgcolor=mvrvz_color, text_color=color.white)
+    table.cell(panel, 5, 2, str.tostring(math.round(mvrvz_real, 2)) + mvrvz_flecha, text_color=color.white)
+    string nupl_estado = nupl_real > 0.75 ? "TECHO DE CICLO (> 75%)" : nupl_real > 0.5 ? "DIST. (50% a 75%)" : nupl_real > 0.25 ? "EXPANSION (25% a 50%)" : nupl_real > 0.0 ? "TRANSICION (0% a 25%)" : nupl_real > -0.25 ? "ZONA RIESGO (-25% a 0%)" : "CAPITULACION (< -25%)"
+    color nupl_color = nupl_real > 0.75 ? #ff0000 : nupl_real > 0.5 ? #ff6000 : nupl_real > 0.25 ? #ffd700 : nupl_real > 0.0 ? color.gray : nupl_real > -0.25 ? #2196f3 : #00ff00
+    float nupl_delta = ta.change(nupl_real)
+    string nupl_flecha = nupl_delta > 0 ? " ↑" : nupl_delta < 0 ? " ↓" : " ="
+    table.cell(panel, 3, 3, "NUPL (On-Chain)", text_halign=text.align_left, text_color=color.white)
+    table.cell(panel, 4, 3, nupl_estado, bgcolor=nupl_color, text_color=color.white)
+    table.cell(panel, 5, 3, str.tostring(math.round(nupl_real * 100, 1)) + "%" + nupl_flecha, text_color=color.white)
+    string orop_estado = orop_val > 75 ? "TECHO (> 75)" : orop_val > 60 ? "SOBRECOMPRA (60 a 75)" : orop_val > 45 ? "NEUTRAL ALTO (45 a 60)" : orop_val > 35 ? "NEUTRAL BAJO (35 a 45)" : orop_val > 20 ? "SOBREVENTA (20 a 35)" : "SUELO (< 20)"
+    color orop_color = orop_val > 75 ? #ff0000 : orop_val > 60 ? #ff6000 : orop_val > 45 ? #ffd700 : orop_val > 35 ? color.gray : orop_val > 20 ? #2196f3 : #00ff00
+    float orop_delta = ta.change(orop_val)
+    string orop_flecha = orop_delta > 0 ? " ↑" : orop_delta < 0 ? " ↓" : " ="
+    table.cell(panel, 3, 4, "RSI Hull", text_halign=text.align_left, text_color=color.white)
+    table.cell(panel, 4, 4, orop_estado, bgcolor=orop_color, text_color=color.white)
+    table.cell(panel, 5, 4, str.tostring(math.round(orop_val, 1)) + orop_flecha, text_color=color.white)
+    table.cell(panel, 3, 5, "Pi Cycle (Base D)", text_halign=text.align_left, text_color=color.white)
+    table.cell(panel, 4, 5, t_pi, bgcolor=c_pi, text_color=color.white)
+    string t2_flecha = ta.change(t2) > 0 ? " ↑" : ta.change(t2) < 0 ? " ↓" : " ="
+    string b1_flecha = ta.change(b1) > 0 ? " ↑" : ta.change(b1) < 0 ? " ↓" : " ="
+    string pi_valor = (is_pi_top or is_pi_bot) ? date_pi : dist_medias_top < 10.0 ? "Dist.T: " + str.tostring(math.round(dist_medias_top, 1)) + "% / T:$" + str.tostring(math.round(t2, 0)) + t2_flecha : dist_medias_bot < 10.0 ? "Dist.P: " + str.tostring(math.round(dist_medias_bot, 1)) + "% / P:$" + str.tostring(math.round(b1, 0)) + b1_flecha : "T:$" + str.tostring(math.round(t2, 0)) + t2_flecha + " / P:$" + str.tostring(math.round(b1, 0)) + b1_flecha
+    table.cell(panel, 5, 5, pi_valor, text_color=color.white)
+    table.cell(panel, 3, 6, "WMA 200 (Ciclo)", text_halign=text.align_left, text_color=color.white)
+    table.cell(panel, 4, 6, t_wma, bgcolor=c_wma, text_color=color.white)
+    table.cell(panel, 5, 6, str.tostring(math.round(dist_wma, 1)) + "%", text_color=color.white)
+
+    // Sección Tendencia
+    table.cell(panel, 3, 7, "DE TENDENCIA", bgcolor=color.aqua, text_color=color.black)
+    table.cell(panel, 4, 7, t_score_txt, bgcolor=t_score_col, text_color=color.white)
+    table.cell(panel, 5, 7, "Pje: " + str.tostring(t_score_val), bgcolor=t_score_col, text_color=color.white)
+    table.cell(panel, 3, 8, "Chandelier Exit", text_halign=text.align_left, text_color=color.white)
+    table.cell(panel, 4, 8, dir == 1 ? "LONG" : "SHORT", bgcolor=dir == 1 ? #00ff00 : #ff0000, text_color=color.white)
+    table.cell(panel, 5, 8, date_chan, text_color=color.white)
+    table.cell(panel, 3, 9, "Cruce hulls", text_halign=text.align_left, text_color=color.white)
+    table.cell(panel, 4, 9, texto_cruce, bgcolor=color_cruce_visual, text_color=color.white)
+    table.cell(panel, 5, 9, date_hma, text_color=color.white)
+    table.cell(panel, 3, 10, "Cruce HMA", text_halign=text.align_left, text_color=color.white)
+    table.cell(panel, 4, 10, txt_mom, bgcolor=c_c_mom, text_color=color.white)
+    table.cell(panel, 5, 10, date_hma, text_color=color.white)
+
+    // Sección ALMA
+    table.cell(panel, 3, 11, "INDICADORES ALMA", bgcolor=color.aqua, text_color=color.white)
+    table.cell(panel, 4, 11, "ESTADO / ALERTA",  bgcolor=color.black, text_color=color.white)
+    table.cell(panel, 5, 11, "VALOR / INFO",      bgcolor=color.black, text_color=color.white)
+
+    bool   aviso_proximidad = ta.crossunder(alma50, wma200_local)
+    string txt_suelo        = fase_giro_suelo ? "GIRO CONFIRMADO" : en_zona_piso ? "ZONA DE PISO" : aviso_proximidad ? "PISO INMINENTE" : "SIN ALERTA"
+    color  col_suelo        = fase_giro_suelo ? #00ff00 : en_zona_piso ? #006400 : aviso_proximidad ? #00ff00 : color.gray
+    table.cell(panel, 3, 12, "Detección Suelo", text_halign=text.align_left, text_color=color.white)
+    table.cell(panel, 4, 12, txt_suelo, bgcolor=col_suelo, text_color=color.white)
+    table.cell(panel, 5, 12, "S50: " + str.tostring(math.round(pendiente_a50, 2)), text_color=color.white)
+    table.cell(panel, 3, 13, "Cruce ALMA", text_halign=text.align_left, text_color=color.white)
+    table.cell(panel, 4, 13, txt_cruce_alma, bgcolor=col_cruce_alma, text_color=color.white)
+    table.cell(panel, 5, 13, date_cruce_alma, text_color=color.white)
+    table.cell(panel, 3, 14, "ALMA Precio", text_halign=text.align_left, text_color=color.white)
+    table.cell(panel, 4, 14, txt_alma_precio, bgcolor=col_alma_precio, text_color=color.white)
+    table.cell(panel, 5, 14, date_alma_precio, text_color=color.white)
+
+    string alerta_c = (alma50 < alma150) ? "ALTO RIESGO 50<150" : (alma21 < alma150) ? "ATENCION 21<150" : (alma21 < alma50) ? "DEBILIDAD 21<50" : "SIN RIESGO"
+    table.cell(panel, 3, 15, "Alerta Cascada", text_halign=text.align_left, text_color=color.white)
+    table.cell(panel, 4, 15, alerta_c, bgcolor=(alma21 < alma150 ? #ff0000 : color.gray), text_color=color.white)
+    table.cell(panel, 5, 15, (alma21 < alma150 and close > wma200_local) ? "🎯 OBJ: WMA200" : "SIN ALERTAS", text_color=color.white)
+
+    table.cell(panel, 3, 16, "Power Law (Capriole)", text_halign=text.align_left, bgcolor=color.new(color.gray, 80), text_color=color.white)
+    table.cell(panel, 4, 16, pl_txt, bgcolor=pl_col, text_color=color.white)
+    table.cell(panel, 5, 16, "Dist. Centro: " + str.tostring(math.round(dist_ctr_val, 1)) + "%", text_color=color.white)
+
+
+// ---14---
+is_extreme_top = mvrvz_real >= z_top_limit or is_pi_top or orop_val >= orop_ob or dist_wma > 200
+is_extreme_bot = mvrvz_real <= z_bot_limit or is_pi_bot or orop_val <= orop_os or dist_wma < -30
+is_pre_top     = not is_extreme_top and (mvrvz_real >= z_top_limit * 0.85 or dist_medias_top < 2.5 or orop_val >= orop_ob - 5)
+is_pre_bot     = not is_extreme_bot and (mvrvz_real <= z_bot_limit + 0.15 or dist_medias_bot < 2.5 or orop_val <= orop_os + 5)
+
+bgcolor(is_extreme_top ? color.new(#ff0000, 85) : is_pre_top ? color.new(#9c27b0, 85) : is_extreme_bot ? color.new(#00ff00, 85) : is_pre_bot ? color.new(#ffd700, 85) : na, title="Zonas de Alerta Ciclo")
+
+plotshape(is_extreme_top and not is_extreme_top[1], "Start Extreme Top", shape.circle,       location.bottom, #ff0000, size=size.tiny)
+plotshape(is_extreme_bot and not is_extreme_bot[1], "Start Extreme Bot", shape.circle,       location.bottom, #00ff00, size=size.tiny)
+
+bool alerta_cascada_activa = ta.crossunder(alma21, alma150) or ta.crossunder(alma50, alma150)
+plotshape(alerta_cascada_activa, title="Triángulo Alerta Cascada", style=shape.triangledown, location=location.abovebar, color=color.blue,   size=size.tiny, offset=0)
+
+float limite_30      = p_ctr * 1.30
+bool  cruce_alza     = ta.crossover(high, p_ctr)
+bool  alerta_crossover = cruce_alza and high <= limite_30
+plotshape(alerta_crossover, title="Cruce Alza Power Law", style=shape.triangledown, location=location.abovebar, color=color.orange, size=size.tiny)
+
+bool zona_panico_cp = close <= p_sup
+bool zona_compra_cp = close <= p_rob and close > p_sup
+bool zona_alerta_cp = close > p_ctr
+
+bgcolor(zona_panico_cp ? color.new(#00bcd4, 90) : na, title="Highlight Power Law Capriole")
+plotshape(zona_panico_cp and not zona_panico_cp[1], "Inicio Pánico Capriole",  shape.square, location.bottom, #00bcd4, size=size.tiny)
+plotshape(zona_compra_cp and not zona_compra_cp[1], "Inicio Compra Capriole",  shape.square, location.bottom, #00ff00, size=size.tiny)
+
+
+// --- 15. LEYENDA COLAPSABLE---
+var table leyenda = table.new(position.bottom_left, 2, 13,
+     bgcolor      = color.new(#1a1a1a, 15),
+     border_width = 1,
+     border_color = color.new(color.gray, 50),
+     frame_width  = 1,
+     frame_color  = color.gray)
+
+if barstate.islast and show_leyenda
+    // --- ENCABEZADO ---
+    table.cell(leyenda, 0, 0, "SÍMBOLO",     bgcolor=color.new(color.gray, 10), text_color=color.white, text_size=size.small)
+    table.cell(leyenda, 1, 0, "SIGNIFICADO", bgcolor=color.new(color.gray, 10), text_color=color.white, text_size=size.small)
+
+    // --- SECCIÓN 1: SISTEMA CICLO MACRO ---
+    table.cell(leyenda, 0, 1, "── CICLO MACRO ──", bgcolor=color.new(color.gray, 50), text_color=color.yellow, text_size=size.small)
+    table.cell(leyenda, 1, 1, "MVRV-Z / Pi Cycle / OROP / WMA 200",            bgcolor=color.new(color.gray, 50), text_color=color.yellow, text_size=size.small)
+    table.cell(leyenda, 0, 2, "░ ROJO intenso",   bgcolor=color.new(#ff0000, 30), text_color=color.white, text_size=size.small)
+    table.cell(leyenda, 1, 2, "Techo extremo activo (1+ indicador en limite)",  text_color=color.white, text_size=size.small)
+    table.cell(leyenda, 0, 3, "░ VIOLETA",        bgcolor=color.new(#9c27b0, 30), text_color=color.white, text_size=size.small)
+    table.cell(leyenda, 1, 3, "Pre-techo: zona de precaucion",                  text_color=color.white, text_size=size.small)
+    table.cell(leyenda, 0, 4, "░ VERDE intenso",  bgcolor=color.new(#00ff00, 30), text_color=color.white, text_size=size.small)
+    table.cell(leyenda, 1, 4, "Suelo extremo activo (1+ indicador en limite)",  text_color=color.white, text_size=size.small)
+    table.cell(leyenda, 0, 5, "░ AMARILLO",       bgcolor=color.new(#ffd700, 30), text_color=color.white, text_size=size.small)
+    table.cell(leyenda, 1, 5, "Pre-suelo: zona de acumulacion temprana",        text_color=color.white, text_size=size.small)
+    table.cell(leyenda, 0, 6, "● ROJO / ● VERDE", bgcolor=color.new(color.gray, 60), text_color=color.white, text_size=size.small)
+    table.cell(leyenda, 1, 6, "Marca la vela exacta donde inicio esa zona",     text_color=color.white, text_size=size.small)
+
+    // --- SECCIÓN 2: SISTEMA POWER LAW CAPRIOLE ---
+    table.cell(leyenda, 0, 7, "── POWER LAW ──",  bgcolor=color.new(color.gray, 50), text_color=color.yellow, text_size=size.small)
+    table.cell(leyenda, 1, 7, "Capriole Investment — Modelo logaritmico BTC",   bgcolor=color.new(color.gray, 50), text_color=color.yellow, text_size=size.small)
+    table.cell(leyenda, 0, 8, "░ CIAN fondo",     bgcolor=color.new(#00bcd4, 30), text_color=color.white, text_size=size.small)
+    table.cell(leyenda, 1, 8, "Panico activo: precio bajo soporte historico",   text_color=color.white, text_size=size.small)
+    table.cell(leyenda, 0, 9, "■ CIAN (abajo)",   bgcolor=color.new(#00bcd4, 20), text_color=color.white, text_size=size.small)
+    table.cell(leyenda, 1, 9, "Vela donde entro en zona panico",                text_color=color.white, text_size=size.small)
+    table.cell(leyenda, 0, 10, "■ VERDE (abajo)",  bgcolor=color.new(#00ff00, 20), text_color=color.white, text_size=size.small)
+    table.cell(leyenda, 1, 10, "Vela donde salio del panico → entro en compra", text_color=color.white, text_size=size.small)
+    table.cell(leyenda, 0, 11, "▼ NARANJA",        bgcolor=color.new(color.orange, 20), text_color=color.white, text_size=size.small)
+    table.cell(leyenda, 1, 11, "Precio cruzo linea central hacia arriba",       text_color=color.white, text_size=size.small)
+
+    // --- SECCIÓN 3: SEÑALES PUNTUALES ALMA ---
+    table.cell(leyenda, 0, 12, "▼ AZUL",          bgcolor=color.new(color.blue, 20), text_color=color.white, text_size=size.small)
+    table.cell(leyenda, 1, 12, "Cascada bajista: ALMA 21 o 50 cruzo bajo ALMA 150", text_color=color.white, text_size=size.small)
